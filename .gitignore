@@ -34,3 +34,6 @@ credentials.json
 .claude/
 CLAUDE.md
 .cursorrules
+
+# User vocabulary (may contain names)
+vocabulary.json

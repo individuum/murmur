@@ -6,10 +6,15 @@ from typing import Callable
 
 import customtkinter as ctk
 
+import os
+import sys
+
+import netguard
 import recorder
 import streaming
 import theme as T
 import transcribe
+import vocabulary
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -37,6 +42,12 @@ ANIMATION_DESCRIPTIONS = {
     "typewriter_char":  "Characters appear one at a time — classic typewriter",
     "fade":             "New text fades in from dim to bright",
     "cursor":           "Instant text with a blinking cursor at the end",
+}
+COMMAND_LEVELS = ["off", "structure", "full"]
+COMMAND_DESCRIPTIONS = {
+    "off": "Spoken words are never treated as commands.",
+    "structure": "\"neuer Absatz\" / \"neue Zeile\" (\"new paragraph\" / \"new line\") insert breaks.",
+    "full": "Also \"Punkt\", \"Komma\", \"Doppelpunkt\", \"Klammer auf\" … become punctuation.",
 }
 RECORD_MODES = ["hold_to_record", "press_to_toggle", "voice_activity_detection", "continuous"]
 MODE_LABELS = {
@@ -160,6 +171,8 @@ class SettingsWindow(ctk.CTkToplevel):
         self._build_audio(body)
         self._build_input(body)
         self._build_batch(body)
+        self._build_dictation(body)
+        self._build_privacy(body)
         self._build_feedback(body)
 
         # Footer with Save/Cancel
@@ -233,6 +246,23 @@ class SettingsWindow(ctk.CTkToplevel):
             ).pack(side="right")
         labeled_row(section, "Model", model_ctrl,
                     hint="Smaller = lower latency · larger = higher quality")
+
+        def task_ctrl(row):
+            self.streaming_task_var = ctk.StringVar(value=cfg.get("streaming_task", "transcribe"))
+            ctk.CTkOptionMenu(
+                row, variable=self.streaming_task_var, values=STREAMING_TASKS, width=220,
+                fg_color=T.BG_INPUT, button_color=T.BG_INPUT, button_hover_color=T.BG_HOVER,
+                text_color=T.TEXT_PRIMARY, dropdown_fg_color=T.BG_CARD,
+                font=T.body(12),
+                command=lambda v: self._task_desc.configure(text=TASK_DESCRIPTIONS.get(v, "")),
+            ).pack(side="right")
+        labeled_row(section, "Task", task_ctrl)
+        desc_row = section.add_row()
+        self._task_desc = ctk.CTkLabel(
+            desc_row, text=TASK_DESCRIPTIONS.get(self.streaming_task_var.get(), ""),
+            text_color=T.TEXT_TERTIARY, font=T.caption(11), anchor="w", justify="left",
+        )
+        self._task_desc.pack(anchor="w")
 
     def _build_recording(self, parent) -> None:
         cfg = self._cfg
@@ -408,6 +438,160 @@ class SettingsWindow(ctk.CTkToplevel):
             ).pack(side="right")
         labeled_row(section, "Language", lang_ctrl, hint="auto = whisper detects per utterance")
 
+    def _switch(self, row, var) -> None:
+        ctk.CTkSwitch(
+            row, text="", variable=var,
+            progress_color=T.ACCENT, button_color="#ffffff", button_hover_color="#ffffff",
+            fg_color=T.BG_INPUT, width=44, height=24, corner_radius=12,
+        ).pack(side="right")
+
+    def _build_dictation(self, parent) -> None:
+        cfg = self._cfg
+        section = Section(
+            parent, "Dictation",
+            "Specialist terms, spoken formatting and text snippets.",
+        )
+
+        def commands_ctrl(row):
+            self.commands_var = ctk.StringVar(value=cfg.get("spoken_commands", "off"))
+            ctk.CTkOptionMenu(
+                row, variable=self.commands_var, values=COMMAND_LEVELS, width=160,
+                fg_color=T.BG_INPUT, button_color=T.BG_INPUT, button_hover_color=T.BG_HOVER,
+                text_color=T.TEXT_PRIMARY, dropdown_fg_color=T.BG_CARD, font=T.body(12),
+                command=lambda v: self._commands_desc.configure(
+                    text=COMMAND_DESCRIPTIONS.get(v, "")),
+            ).pack(side="right")
+        labeled_row(section, "Spoken commands", commands_ctrl)
+        desc_row = section.add_row()
+        self._commands_desc = ctk.CTkLabel(
+            desc_row, text=COMMAND_DESCRIPTIONS.get(self.commands_var.get(), ""),
+            text_color=T.TEXT_TERTIARY, font=T.caption(11), anchor="w",
+            justify="left", wraplength=580,
+        )
+        self._commands_desc.pack(anchor="w")
+
+        def terms_ctrl(row):
+            terms = cfg.get("custom_terms") or []
+            if isinstance(terms, list):
+                terms = ", ".join(str(t) for t in terms)
+            self.terms_var = ctk.StringVar(value=str(terms))
+            _entry(row, self.terms_var, width=360).pack(side="right")
+        labeled_row(section, "My terms", terms_ctrl,
+                    hint="Names and jargon, comma-separated")
+
+        def files_ctrl(row):
+            files = cfg.get("vocabulary_files") or []
+            if isinstance(files, list):
+                files = "; ".join(str(f) for f in files)
+            self.vocab_files_var = ctk.StringVar(value=str(files))
+            _entry(row, self.vocab_files_var, width=360).pack(side="right")
+        labeled_row(section, "Vocabulary packs", files_ctrl,
+                    hint="JSON files, separated by ;")
+
+        def own_ctrl(row):
+            ctk.CTkButton(
+                row, text="Edit my vocabulary…", width=180, command=self._open_vocabulary,
+                fg_color=T.BG_INPUT, hover_color=T.BG_HOVER, text_color=T.TEXT_PRIMARY,
+                corner_radius=T.R_MD, font=T.body(12),
+            ).pack(side="right")
+        labeled_row(section, "Replacements & snippets", own_ctrl,
+                    hint="Opens vocabulary.json · say \"Textbaustein <name>\"")
+
+        self.vocab_status_var = ctk.StringVar(value="")
+        status_row = section.add_row()
+        ctk.CTkLabel(
+            status_row, textvariable=self.vocab_status_var,
+            text_color=T.TEXT_TERTIARY, font=T.caption(11), anchor="w",
+            justify="left", wraplength=580,
+        ).pack(anchor="w")
+        self._refresh_vocab_status()
+
+        def space_ctrl(row):
+            self.trailing_space_var = ctk.BooleanVar(value=bool(cfg.get("trailing_space", False)))
+            self._switch(row, self.trailing_space_var)
+        labeled_row(section, "Space after each dictation", space_ctrl,
+                    hint="So consecutive dictations do not run together")
+
+        def halluc_ctrl(row):
+            self.filter_halluc_var = ctk.BooleanVar(
+                value=bool(cfg.get("filter_hallucinations", True)))
+            self._switch(row, self.filter_halluc_var)
+        labeled_row(section, "Filter silence artefacts", halluc_ctrl,
+                    hint="Drops the subtitle credits Whisper invents on silence")
+
+    def _build_privacy(self, parent) -> None:
+        cfg = self._cfg
+        section = Section(
+            parent, "Privacy",
+            "For offices that must keep dictations inside their own network.",
+        )
+
+        def local_ctrl(row):
+            self.local_only_var = ctk.BooleanVar(value=bool(cfg.get("local_only", False)))
+            self._switch(row, self.local_only_var)
+        labeled_row(section, "Local network only", local_ctrl,
+                    hint="Refuse any server outside this PC or the office network")
+
+        def keep_ctrl(row):
+            self.keep_recording_var = ctk.BooleanVar(
+                value=bool(cfg.get("keep_last_recording", True)))
+            self._switch(row, self.keep_recording_var)
+        labeled_row(section, "Keep last recording on disk", keep_ctrl,
+                    hint="last-recording.wav, for troubleshooting")
+
+        def log_ctrl(row):
+            self.log_transcripts_var = ctk.BooleanVar(
+                value=bool(cfg.get("log_transcripts", True)))
+            self._switch(row, self.log_transcripts_var)
+        labeled_row(section, "Write dictated text to the log", log_ctrl,
+                    hint="Off: murmur.log records only lengths and timings")
+
+        def key_ctrl(row):
+            self.api_key_var = ctk.StringVar(value=cfg.get("server_api_key", "") or "")
+            entry = _entry(row, self.api_key_var, width=300, mono=True)
+            entry.configure(show="•")
+            entry.pack(side="right")
+        labeled_row(section, "Server access key", key_ctrl,
+                    hint="Only for a shared server behind a proxy · stored in config.json")
+
+        def ca_ctrl(row):
+            self.ca_file_var = ctk.StringVar(value=cfg.get("tls_ca_file", "") or "")
+            _entry(row, self.ca_file_var, width=300).pack(side="right")
+        labeled_row(section, "Server certificate", ca_ctrl,
+                    hint="Path to the CA file for https / wss on the office network")
+
+    def _refresh_vocab_status(self) -> None:
+        probe = dict(self._cfg)
+        if hasattr(self, "vocab_files_var"):
+            probe["vocabulary_files"] = self._split(self.vocab_files_var.get(), ";")
+        if hasattr(self, "terms_var"):
+            probe["custom_terms"] = self._split(self.terms_var.get(), ",")
+        vocab, problems = vocabulary.load(probe)
+        _, _, dropped = vocabulary.decode_hints(vocab)
+        line = (f"{len(vocab['terms'])} terms · {len(vocab['replacements'])} replacements · "
+                f"{len(vocab['snippets'])} snippets")
+        if dropped:
+            line += f" · {dropped} terms do not fit Whisper's hint window (use replacements)"
+        if problems:
+            line = "●  " + "; ".join(problems)
+        self.vocab_status_var.set(line)
+
+    @staticmethod
+    def _split(text: str, sep: str) -> list[str]:
+        return [part.strip() for part in (text or "").replace("\n", sep).split(sep) if part.strip()]
+
+    def _open_vocabulary(self) -> None:
+        try:
+            path = vocabulary.ensure_user_file()
+            if sys.platform == "win32":
+                os.startfile(str(path))  # noqa: S606 — opens the user's own file
+            else:
+                import subprocess
+                subprocess.Popen(["xdg-open", str(path)])
+            self.vocab_status_var.set(f"Opened {path.name} — save it, then press Save here.")
+        except Exception as exc:
+            self.vocab_status_var.set(f"●  Could not open vocabulary.json: {exc}")
+
     def _build_feedback(self, parent) -> None:
         cfg = self._cfg
         section = Section(parent, "Feedback")
@@ -517,7 +701,15 @@ class SettingsWindow(ctk.CTkToplevel):
 
         import time
         t0 = time.time()
-        cli = streaming.WhisperLiveClient(url, language="en", model=model, timeout=8.0)
+        if self.local_only_var.get():
+            reason = netguard.why_not_local(host)
+            if reason:
+                self.streaming_status_var.set(f"●  Blocked by local-only mode — {reason}")
+                return
+        cli = streaming.WhisperLiveClient(
+            url, language="en", model=model, timeout=8.0,
+            api_key=self.api_key_var.get().strip(), ca_file=self.ca_file_var.get().strip(),
+        )
         try:
             cli.connect()
         except streaming.StreamingError as exc:
@@ -535,7 +727,15 @@ class SettingsWindow(ctk.CTkToplevel):
 
     def _test_connection_silent(self) -> None:
         url = self._current_url()
-        models = transcribe.list_models(url, timeout=4.0)
+        if self.local_only_var.get():
+            reason = netguard.why_not_local(self.host_var.get().strip() or "127.0.0.1")
+            if reason:
+                self.server_status_var.set(f"●  Blocked by local-only mode — {reason}")
+                return
+        models = transcribe.list_models(
+            url, timeout=4.0,
+            api_key=self.api_key_var.get().strip(), ca_file=self.ca_file_var.get().strip(),
+        )
         if not models:
             self.server_status_var.set(f"●  Unreachable — {url}")
             return
@@ -596,6 +796,24 @@ class SettingsWindow(ctk.CTkToplevel):
             new_cfg["streaming_port"] = int(self.streaming_port_var.get().strip() or 9090)
             new_cfg["streaming_model"] = self.streaming_model_var.get()
             new_cfg["streaming_task"] = self.streaming_task_var.get()
+            new_cfg["spoken_commands"] = self.commands_var.get()
+            new_cfg["custom_terms"] = self._split(self.terms_var.get(), ",")
+            new_cfg["vocabulary_files"] = self._split(self.vocab_files_var.get(), ";")
+            new_cfg["trailing_space"] = bool(self.trailing_space_var.get())
+            new_cfg["filter_hallucinations"] = bool(self.filter_halluc_var.get())
+            new_cfg["local_only"] = bool(self.local_only_var.get())
+            new_cfg["keep_last_recording"] = bool(self.keep_recording_var.get())
+            new_cfg["log_transcripts"] = bool(self.log_transcripts_var.get())
+            new_cfg["server_api_key"] = self.api_key_var.get().strip()
+            new_cfg["tls_ca_file"] = self.ca_file_var.get().strip()
+            if new_cfg["local_only"]:
+                hosts = [new_cfg["server_host"]]
+                if new_cfg["streaming_enabled"]:
+                    hosts.append(new_cfg["streaming_host"])
+                for host in hosts:
+                    reason = netguard.why_not_local(host)
+                    if reason:
+                        raise ValueError(f"local-only mode: {reason}")
         except Exception as exc:
             self.server_status_var.set(f"●  Invalid: {exc}")
             return

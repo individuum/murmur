@@ -141,6 +141,80 @@ dev). Right-click tray → Settings for a GUI; or edit the JSON directly.
 | `inject_method`      | `paste`                                              | `paste` works in terminals; `keystrokes` for picky apps  |
 | `show_status_window` | `true`                                               | Floating overlay during dictation                        |
 | `ui_scale`           | `1.0`                                                | Multiplier on top of system DPI                          |
+| `spoken_commands`    | `off`                                                | `structure` (line / paragraph breaks) or `full` (also punctuation words) |
+| `custom_terms`       | `[]`                                                 | Names and jargon Whisper should spell right              |
+| `vocabulary_files`   | `[]`                                                 | Extra vocabulary packs (JSON), merged in order           |
+| `trailing_space`     | `false`                                              | Append a space so consecutive dictations don't run together |
+| `filter_hallucinations` | `true`                                            | Drop the subtitle credits Whisper invents on silence     |
+| `local_only`         | `false`                                              | Refuse any server outside this PC / the private network  |
+| `keep_last_recording`| `true`                                               | Write `last-recording.wav`; switching it off also deletes the old one |
+| `log_transcripts`    | `true`                                               | `false`: the log records only lengths and timings        |
+| `server_api_key`     | `""`                                                 | Bearer token, for a shared server behind a proxy         |
+| `tls_ca_file`        | `""`                                                 | CA file to trust for `https` / `wss`                     |
+
+## Dictation: vocabulary, spoken commands, snippets
+
+Whisper returns plain text. Murmur can shape it before it is pasted — all of
+it runs on your machine, after the server has answered.
+
+**Spoken commands** (Settings → Dictation, off by default)
+
+| Level       | You say                                                     | You get        |
+| ----------- | ----------------------------------------------------------- | -------------- |
+| `structure` | "neuer Absatz" / "new paragraph"                            | blank line     |
+|             | "neue Zeile" / "new line"                                   | line break     |
+| `full`      | "Punkt", "Komma", "Doppelpunkt", "Fragezeichen", …          | `. , : ?`      |
+|             | "Klammer auf … Klammer zu", "Anführungszeichen auf … zu"    | `( )` `„ “`    |
+|             | "Schrägstrich", "Bindestrich", "Gedankenstrich"             | `/` `-` `–`    |
+|             | "eins Komma fünf" between digits                            | `1,5`          |
+
+`full` cannot tell "Punkt" the command from "Punkt" the noun — no dictation
+system can. If that bites, stay on `structure` and let Whisper punctuate.
+With `language` set to `de` or `en` only that language's commands apply.
+
+**Vocabulary** — `vocabulary.json` next to the app (Settings → Dictation →
+*Edit my vocabulary…*), see [`vocabulary.example.json`](./vocabulary.example.json):
+
+- `terms` are sent to the server as decoding hints, so names and jargon come
+  out spelled right. Whisper's hint window is small (a few dozen terms);
+  Settings shows how many did not fit.
+- `replacements` fix what is still wrong after decoding. A literal rule
+  matches whole words, ignores case and accepts split or hyphenated
+  spellings; `"regex": true` gives you groups (`"Paragraph (\\d+)"` → `"§ \\1"`).
+- `snippets` expand when you say "Textbaustein *name*" (or "snippet *name*").
+
+Packs listed in `vocabulary_files` are merged first, your own file last. A
+broken file is skipped and named in the log and in Settings; dictation keeps
+working.
+
+## Privacy
+
+Murmur has no telemetry and no update check; the only network traffic is to
+the Whisper servers you configure. Three switches tighten that further
+(Settings → Privacy):
+
+- **Local network only** — before any audio is sent, the server name is
+  resolved and the upload is refused unless every address is this PC or a
+  private range (RFC 1918, link-local, IPv6 ULA). A typo or a copied config
+  pointing at a public host fails loudly instead of uploading. This guards
+  against misconfiguration; it is not a firewall.
+- **Keep last recording on disk** — off: nothing is written, and an older
+  `last-recording.wav` is deleted.
+- **Write dictated text to the log** — off: `murmur.log` holds no content.
+
+The clipboard is still used for pasting (and restored afterwards); pick
+`inject_method: keystrokes` if dictated text must not touch it.
+
+## Tests
+
+```bash
+pip install -r requirements.txt pytest websockets
+pytest tests            # Linux: PYSTRAY_BACKEND=xorg xvfb-run -a pytest tests
+```
+
+Text processing, vocabulary loading, the network guard and both server
+clients (against fake local servers) run anywhere; the settings-window and
+app-flow tests need a display and are skipped without one.
 
 ### Hotkey choices
 
@@ -213,6 +287,10 @@ theme.py           # design tokens (colors / fonts / spacing)
 monitor.py         # per-monitor work area (Win32)
 paths.py           # frozen-vs-dev path resolution
 config.py          # JSON config load / save / migrate
+postprocess.py     # spoken commands, replacements, snippets, artefact filter
+vocabulary.py      # vocabulary files → decoding hints + rules
+netguard.py        # local-network-only check
+tests/             # pytest suite
 sounds.py          # short start/stop beep tones
 resample.py        # numpy-only 48k → 16k for streaming
 build.bat / murmur.spec   # PyInstaller bundling

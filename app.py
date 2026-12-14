@@ -121,11 +121,14 @@ ctk.set_window_scaling(_DPI_SCALE)
 import config as cfg_mod
 import icons
 import inject as injector
+import netguard
 import recorder as rec_mod
 import sounds
 import transcribe as tx
+import vocabulary as vocab_mod
 from hotkey import HotkeyListener
 from paths import app_dir
+from postprocess import Pipeline
 from status_window import StatusWindow
 from streaming import AudioPipe, StreamingError, WhisperLiveClient
 from vad import EnergyVAD
@@ -221,7 +224,48 @@ class App:
         self._hold_active = False
         self._hold_start_ts = 0.0
 
+        self._load_text_tools()
+
     # ───── helpers ─────
+
+    def _load_text_tools(self) -> None:
+        """(Re)build vocabulary hints and the post-processing pipeline."""
+        self.vocab, problems = vocab_mod.load(self.cfg)
+        self.pipeline = Pipeline.from_config(self.cfg, self.vocab)
+        self._hint_prompt, self._hint_hotwords, dropped = vocab_mod.decode_hints(self.vocab)
+        log.info(
+            "Vocabulary: %d terms (%d beyond Whisper's hint window), %d rules, "
+            "%d snippets, spoken commands=%s",
+            len(self.vocab["terms"]), dropped, len(self.pipeline.rules),
+            len(self.pipeline.snippets), self.pipeline.command_level,
+        )
+        for problem in problems:
+            log.warning("Vocabulary problem: %s", problem)
+        if not self.cfg.get("keep_last_recording", True):
+            # Don't leave an older dictation lying on disk once the user has
+            # switched recording retention off.
+            try:
+                LAST_RECORDING.unlink(missing_ok=True)
+            except OSError:
+                log.warning("Could not remove %s", LAST_RECORDING.name)
+
+    def _require_local(self, host: str) -> None:
+        """Raise netguard.NotLocalError if local-only mode forbids `host`."""
+        if self.cfg.get("local_only", False):
+            netguard.check(host)
+
+    def _api_key(self) -> str:
+        return str(self.cfg.get("server_api_key") or "")
+
+    def _ca_file(self) -> str:
+        return str(self.cfg.get("tls_ca_file") or "")
+
+    def _describe(self, text: str) -> str:
+        """Transcript for the log — or only its length when transcript
+        logging is off, so no dictated content ends up in murmur.log."""
+        if self.cfg.get("log_transcripts", True):
+            return repr(text[:400])
+        return f"<{len(text)} chars, not logged>"
 
     def _resolve_device(self):
         name = self.cfg.get("audio_device_name")
@@ -269,7 +313,14 @@ class App:
             self._teardown()
 
     def _probe_server(self, url: str) -> None:
-        models = tx.list_models(url, timeout=3.0)
+        try:
+            self._require_local(str(self.cfg.get("server_host", "")))
+        except netguard.NotLocalError as exc:
+            log.error("%s", exc)
+            return
+        models = tx.list_models(
+            url, timeout=3.0, api_key=self._api_key(), ca_file=self._ca_file(),
+        )
         if models:
             log.info("Server reachable — %d models available", len(models))
         else:
@@ -299,6 +350,10 @@ class App:
             pystray.MenuItem(lambda _: f"Mode: {self._mode()}", None, enabled=False),
             pystray.MenuItem(lambda _: f"Hotkey: {self.cfg['hotkey']}", None, enabled=False),
             pystray.MenuItem(lambda _: f"Model: {self.cfg['model'].split('/')[-1]}", None, enabled=False),
+            pystray.MenuItem(
+                lambda _: "Local only: on" if self.cfg.get("local_only") else "Local only: off",
+                None, enabled=False,
+            ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", lambda *_: self.quit()),
         )
@@ -440,6 +495,8 @@ class App:
             sample_rate=int(self.cfg["sample_rate"]),
             device=self._resolve_device(),
         )
+        netguard.clear_cache()
+        self._load_text_tools()
         self._start_hotkey()
         if self.tray:
             self.tray.update_menu()
@@ -504,16 +561,21 @@ class App:
     def _connect_streaming_worker(self) -> None:
         t0 = time.time()
         try:
+            self._require_local(str(self.cfg.get("streaming_host", "")))
             cli = WhisperLiveClient(
                 self._streaming_url(),
                 language=self.cfg.get("language", "auto"),
                 model=self.cfg.get("streaming_model", "small"),
                 timeout=float(self.cfg.get("streaming_timeout_s", 30.0)),
                 task=self.cfg.get("streaming_task", "transcribe"),
+                initial_prompt=self._hint_prompt,
+                hotwords=self._hint_hotwords,
+                api_key=self._api_key(),
+                ca_file=self._ca_file(),
             )
             cli.set_on_text(self._on_streaming_text)
             cli.connect()
-        except StreamingError as exc:
+        except (StreamingError, netguard.NotLocalError) as exc:
             dt = time.time() - t0
             log.warning("Streaming connect failed after %.2fs (%s) — batch fallback", dt, exc)
             if self._streaming_pipe is not None:
@@ -581,6 +643,10 @@ class App:
         """Called from the WhisperLive recv thread — marshal into Tk thread."""
         if not text or not self.root:
             return
+        try:
+            text = self.pipeline.process(text, final=False)
+        except Exception:
+            log.exception("preview post-processing failed")
         def update():
             sw = self._ensure_status()
             if sw is not None:
@@ -750,10 +816,13 @@ class App:
                 log.info("Skipped — too short (%.0f ms, %d bytes)", elapsed_ms, len(wav))
                 self._teardown_streaming()
                 return
-            LAST_RECORDING.write_bytes(wav)
+            keep = bool(self.cfg.get("keep_last_recording", True))
+            if keep:
+                LAST_RECORDING.write_bytes(wav)
             log.info(
                 "Audio: %.2fs, %.0f kB, level=%.1f dBFS  →  %s",
-                duration, len(wav) / 1024, dbfs, LAST_RECORDING.name,
+                duration, len(wav) / 1024, dbfs,
+                LAST_RECORDING.name if keep else "not kept",
             )
             if dbfs < -50:
                 log.warning(
@@ -767,24 +836,34 @@ class App:
                 t0 = time.time()
                 text = self._streaming_client.end()
                 dt = time.time() - t0
-                log.info("Streaming final in %.2fs: %r", dt, text[:400])
+                log.info("Streaming final in %.2fs: %s", dt, self._describe(text))
             else:
                 if connect_was_inflight:
                     log.info("WS connect didn't complete in time — using batch")
                 url = cfg_mod.server_url(self.cfg)
+                self._require_local(str(self.cfg.get("server_host", "")))
                 log.info("Sending %.0f kB to %s …", len(wav) / 1024, url)
                 t0 = time.time()
                 text = tx.transcribe(
                     wav, server_url=url, model=self.cfg["model"], language=self.cfg["language"],
+                    prompt=vocab_mod.batch_prompt(self.vocab),
+                    api_key=self._api_key(), ca_file=self._ca_file(),
                 )
                 dt = time.time() - t0
-                log.info("Batch got %d chars in %.2fs: %r", len(text), dt, text[:400])
+                log.info("Batch got %d chars in %.2fs: %s", len(text), dt, self._describe(text))
 
             if text:
-                self.show_preview(text)
+                text = self.pipeline.process(text)
+
+            if text:
+                # A lone "neuer Absatz" is all line breaks — still worth pasting.
+                self.show_preview(text.strip() or "↵")
                 injector.inject(text, method=self.cfg["inject_method"])
             else:
                 self.show_preview("(no speech detected)")
+        except netguard.NotLocalError as exc:
+            log.error("%s", exc)
+            self.show_status("error", str(exc)[:120])
         except tx.TranscribeError as exc:
             log.error("Transcribe failed: %s", exc)
             self.show_status("error", str(exc)[:80])

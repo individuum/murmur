@@ -1,0 +1,29 @@
+{
+  "name": "Example vocabulary",
+  "prompt": "Diktat aus einer Kanzlei.",
+  "terms": [
+    "Rechtsschutzversicherung",
+    "Dr. Okonkwo"
+  ],
+  "replacements": [
+    {
+      "from": "Paragra(?:ph|f) (\\d+)",
+      "to": "§ \\1",
+      "regex": true
+    },
+    {
+      "from": [
+        "B G B",
+        "Be Ge Be"
+      ],
+      "to": "BGB"
+    },
+    {
+      "from": "Ibu profen",
+      "to": "Ibuprofen"
+    }
+  ],
+  "snippets": {
+    "Gruß": "Mit freundlichen kollegialen Grüßen"
+  }
+}

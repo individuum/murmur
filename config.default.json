@@ -22,5 +22,16 @@
   "streaming_scheme": "ws",
   "streaming_host": "127.0.0.1",
   "streaming_port": 9090,
-  "streaming_model": "small"
+  "streaming_model": "small",
+  "streaming_task": "transcribe",
+  "server_api_key": "",
+  "tls_ca_file": "",
+  "local_only": false,
+  "keep_last_recording": true,
+  "log_transcripts": true,
+  "filter_hallucinations": true,
+  "spoken_commands": "off",
+  "trailing_space": false,
+  "custom_terms": [],
+  "vocabulary_files": []
 }

@@ -118,8 +118,16 @@ class WhisperLiveClient:
         model: str = "small",
         timeout: float = 30.0,
         task: str = "transcribe",
+        initial_prompt: str = "",
+        hotwords: str = "",
+        api_key: str = "",
+        ca_file: str = "",
     ) -> None:
         self.url = url
+        self.initial_prompt = initial_prompt or None
+        self.hotwords = hotwords or None
+        self.api_key = api_key
+        self.ca_file = ca_file
         self.language = None if (language or "auto").lower() == "auto" else language
         self.model = model
         self.timeout = timeout
@@ -147,7 +155,14 @@ class WhisperLiveClient:
     def connect(self) -> None:
         """Open WS, send config, block until SERVER_READY."""
         try:
-            self._ws = websocket.create_connection(self.url, timeout=self.timeout)
+            options: dict = {}
+            if self.api_key:
+                options["header"] = [f"Authorization: Bearer {self.api_key}"]
+            if self.ca_file and self.url.lower().startswith("wss"):
+                options["sslopt"] = {"ca_certs": self.ca_file}
+            self._ws = websocket.create_connection(
+                self.url, timeout=self.timeout, **options,
+            )
         except Exception as exc:
             raise StreamingError(f"connect to {self.url} failed: {exc}") from exc
 
@@ -165,6 +180,12 @@ class WhisperLiveClient:
             "clip_audio": False,
             "same_output_threshold": 10,
         }
+        # Vocabulary hints. The prompt only steers the first 30 s window;
+        # hotwords are re-applied to every window.
+        if self.initial_prompt:
+            config["initial_prompt"] = self.initial_prompt
+        if self.hotwords:
+            config["hotwords"] = self.hotwords
         try:
             self._ws.send(json.dumps(config))
         except Exception as exc:
