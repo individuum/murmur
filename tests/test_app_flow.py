@@ -99,7 +99,7 @@ def test_vocabulary_commands_and_hints_reach_server_and_text(harness):
     _Server.reply = "nach Paragraph 5 zulässig Punkt neuer Absatz Textbaustein Gruß"
     make(spoken_commands="full", language="de", trailing_space=True,
          custom_terms=["Dr. Okonkwo"])._transcribe_and_inject(2000)
-    assert pasted == ["Nach § 5 zulässig.\n\nMit freundlichen Grüßen "]
+    assert pasted == ["nach § 5 zulässig.\n\nMit freundlichen Grüßen "]
     assert "Dr. Okonkwo, Gonarthrose".encode() in _Server.bodies[-1]
 
 

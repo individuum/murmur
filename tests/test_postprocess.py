@@ -53,7 +53,7 @@ def test_paragraph_drops_whisper_comma():
 
 
 def test_new_line_variants():
-    assert apply_spoken_commands("Eins neue Zeile zwei", "structure") == "Eins\nzwei"
+    assert apply_spoken_commands("Eins neue Zeile zwei", "structure") == "Eins\nZwei"
     assert apply_spoken_commands("Eins. Nächste Zeile. Zwei", "structure") == "Eins.\nZwei"
     assert apply_spoken_commands("One. New line. Two", "structure") == "One.\nTwo"
 
@@ -212,7 +212,21 @@ def test_regex_rule_with_bad_group_reference_does_not_crash():
 # ── tidy & pipeline ─────────────────────────────────────────────────────────
 
 def test_tidy():
-    assert tidy("das ist gut .  wirklich\n neu") == "Das ist gut. Wirklich\nNeu"
+    assert tidy("das ist gut .  wirklich\n neu") == "das ist gut. wirklich\nneu"
+
+
+def test_abbreviations_are_not_treated_as_sentence_ends():
+    rs = rules({"from": "Zustand nach", "to": "Z. n."}, {"from": "beziehungsweise", "to": "bzw."})
+    p = Pipeline(rules=rs, command_level="full", command_languages=("de",))
+    assert p.process("Zustand nach Sturz beziehungsweise Unfall Punkt weiter") == (
+        "Z. n. Sturz bzw. Unfall. Weiter"
+    )
+
+
+def test_capital_after_spoken_sentence_end_and_break_only():
+    assert apply_spoken_commands("gut Punkt weiter Komma dann neue Zeile ende", "full", ("de",)) == (
+        "gut. Weiter, dann\nEnde"
+    )
 
 
 def test_pipeline_untouched_text_is_returned_verbatim():
@@ -230,7 +244,7 @@ def test_pipeline_all_stages():
     p = Pipeline.from_config(cfg, vocab)
     text = ("gemäß Paragraph 5 ist das zulässig Punkt neuer Absatz "
             "Textbaustein Gruß. Untertitel der Amara.org-Community")
-    assert p.process(text) == "Gemäß § 5 ist das zulässig.\n\nMit freundlichen Grüßen "
+    assert p.process(text) == "gemäß § 5 ist das zulässig.\n\nMit freundlichen Grüßen "
 
 
 def test_pipeline_preview_keeps_trailing_text_and_adds_nothing():

@@ -182,6 +182,7 @@ def _render(text: str) -> str:
     out: list[str] = []
     pos = 0
     glue_next = False      # next text chunk attaches without a space
+    cap_next = False       # a spoken sentence end or break came before
     for match in _TOKEN_RE.finditer(text):
         chunk = text[pos:match.start()]
         pos = match.end()
@@ -190,7 +191,8 @@ def _render(text: str) -> str:
         if chunk:
             if out and not glue_next and not out[-1].endswith(("\n", " ")):
                 out.append(" ")
-            out.append(chunk)
+            out.append(_capitalize(chunk) if cap_next else chunk)
+            cap_next = False
         glue_next = False
         if kind in ("para", "line"):
             # Collapse "line" directly after "para" etc. into the larger break.
@@ -202,12 +204,15 @@ def _render(text: str) -> str:
             else:
                 out.append(symbol)
             glue_next = True
+            cap_next = True
         elif kind == "close":
             if out and out[-1] == " ":
                 out.pop()
             # Same mark twice in a row ("stabil. Punkt") → once.
             if not (out and out[-1].endswith(symbol)):
                 out.append(symbol)
+            if symbol in ".?!":
+                cap_next = True
         elif kind == "open":
             if out and not out[-1].endswith(("\n", " ", "(", "„", "“")):
                 out.append(" ")
@@ -226,7 +231,7 @@ def _render(text: str) -> str:
     if tail:
         if out and not glue_next and not out[-1].endswith(("\n", " ")):
             out.append(" ")
-        out.append(tail)
+        out.append(_capitalize(tail) if cap_next else tail)
     return "".join(out)
 
 
@@ -341,20 +346,21 @@ def apply_replacements(text: str, rules: Iterable[Rule]) -> str:
 _SPACE_BEFORE_PUNCT = re.compile(r"[ \t]+([,.;:!?)])")
 _MULTI_SPACE = re.compile(r"[ \t]{2,}")
 _SPACE_AROUND_NEWLINE = re.compile(r"[ \t]*\n[ \t]*")
-_SENTENCE_START = re.compile(r"(^|[.!?]\s+|\n)([a-zäöüàéèß])")
 
 
-def tidy(text: str, capitalize: bool = True) -> str:
+def tidy(text: str) -> str:
+    """Spacing only. Capitals are left to Whisper, except right after a
+    spoken sentence end or break (see `_render`): a dot is not always a
+    sentence end ("Z. n.", "Abs. 2", "bzw."), so guessing here would damage
+    abbreviations."""
     text = _SPACE_AROUND_NEWLINE.sub("\n", text)
     text = _SPACE_BEFORE_PUNCT.sub(r"\1", text)
     text = _MULTI_SPACE.sub(" ", text)
-    if capitalize:
-        text = _SENTENCE_START.sub(lambda m: m.group(1) + _upper(m.group(2)), text)
     return text
 
 
-def _upper(ch: str) -> str:
-    return "ß" if ch == "ß" else ch.upper()
+def _capitalize(chunk: str) -> str:
+    return chunk[:1].upper() + chunk[1:] if chunk[:1] != "ß" else chunk
 
 
 # ───────────────────────── pipeline ─────────────────────────────────────────
